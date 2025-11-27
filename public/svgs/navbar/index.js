@@ -1,0 +1,9 @@
+export * as MainLogo from "@/public/svgs/navbar/gtrac-main.svg";
+export * as UsersLogo from "./users.svg";
+export * as AvatarLogo from "@/public/svgs/navbar/avatar.svg";
+export * as FirstTab from "@/public/svgs/navbar/1tab.svg";
+export * as SecondTab from "@/public/svgs/navbar/2tab.svg";
+export * as ThirdTab from "@/public/svgs/navbar/3tab.svg";
+export * as FourthTab from "@/public/svgs/navbar/4tab.svg";
+export * as TruckIcon from "@/public/svgs/truck.svg";
+export * as NoChats from "@/public/svgs/no-chat.svg";
