@@ -7,3 +7,4 @@ export * as ThirdTab from "@/public/svgs/navbar/3tab.svg";
 export * as FourthTab from "@/public/svgs/navbar/4tab.svg";
 export * as TruckIcon from "@/public/svgs/truck.svg";
 export * as NoChats from "@/public/svgs/no-chat.svg";
+export * as NoData from "@/public/svgs/navbar/no-data.svg";

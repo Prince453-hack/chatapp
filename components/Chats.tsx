@@ -1,9 +1,16 @@
 import { NoChats } from "@/public/svgs/navbar";
 import Image from "next/image";
 import { Switch } from "./ui/switch";
-import React, { useMemo } from "react";
+import React, {
+  useMemo,
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+} from "react";
 import { toast } from "sonner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+import { useMessageStream } from "@/src/hooks/useMessageStream";
 
 interface ChatsProps {
   selectedVehicle: string | null;
@@ -13,6 +20,43 @@ interface ChatsProps {
   isThreeTabView?: boolean;
   isFourTabView?: boolean;
   selectedVehicles?: string[];
+}
+
+interface Chat {
+  id: number;
+  title: string;
+  isActive: boolean;
+  lastMessageAt: string;
+  createdAt: string;
+  user: {
+    id: number;
+    username: string;
+    gtracUserId: string;
+  };
+  vehicle: {
+    id: number;
+    name: string;
+    model: string;
+    plateNumber: string;
+    gtracVehicleId: string;
+    isOnline: boolean;
+    lastSeen: string;
+  };
+}
+
+interface Message {
+  id: number;
+  chatId: number;
+  senderId: number;
+  senderType: "admin" | "user";
+  content: string;
+  messageType: string;
+  fileUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  isRead: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 const Chats = ({
@@ -26,7 +70,6 @@ const Chats = ({
 }: ChatsProps) => {
   const [isMultipleChats, setIsMultipleChats] = React.useState(false);
   const [selectedVehicles, setSelectedVehicles] = React.useState<string[]>([]);
-  const [activeTab, setActiveTab] = React.useState<string>("");
   const [isReversed, setIsReversed] = React.useState(false);
   const [leftWidth, setLeftWidth] = React.useState(50); // Percentage width for left panel
   const [topHeight, setTopHeight] = React.useState(50); // Percentage height for top panel in 3-tab view
@@ -40,6 +83,95 @@ const Chats = ({
   const [isReversedFourTabHorizontal, setIsReversedFourTabHorizontal] =
     React.useState(false);
 
+  // Chat functionality state
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [currentChat, setCurrentChat] = useState<Chat | null>(null);
+  const [messages, setMessages] = useState<{ [chatId: number]: Message[] }>({});
+  const [messageInputs, setMessageInputs] = useState<{
+    [vehicleId: string]: string;
+  }>({});
+  const [loading, setLoading] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState<{
+    [chatId: number]: boolean;
+  }>({});
+
+  // Scroll refs for auto-scroll functionality
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageContainerRefs = useRef<{ [key: string]: HTMLDivElement | null }>(
+    {}
+  );
+
+  // Auto-scroll to bottom function
+  const scrollToBottom = useCallback((vehicleId?: string) => {
+    if (vehicleId && messageContainerRefs.current[vehicleId]) {
+      const container = messageContainerRefs.current[vehicleId];
+      if (container) {
+        container.scrollTo({
+          top: container.scrollHeight,
+          behavior: "smooth"
+        });
+      }
+    } else if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+    }
+  }, []);
+
+  // Authentication and socket state
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Get auth token from cookies and check authentication
+    const checkAuth = async () => {
+      try {
+        const response = await fetch("/api/auth/me");
+        if (response.ok) {
+          const userData = await response.json();
+          const token = document.cookie
+            .split("; ")
+            .find((row) => row.startsWith("auth-token="))
+            ?.split("=")[1];
+
+          if (token) {
+            setAuthToken(token);
+            setIsAuthenticated(true);
+          } else {
+            // If no JWT token but authenticated, we need to handle this case
+            setAuthToken("admin-session"); // Use a placeholder that backend can recognize
+            setIsAuthenticated(true);
+          }
+        } else {
+          setIsAuthenticated(false);
+          setAuthToken(null);
+        }
+      } catch (error) {
+        console.error("Auth check failed:", error);
+        setIsAuthenticated(false);
+        setAuthToken(null);
+      }
+    };
+
+    checkAuth();
+  }, []);
+
+  // SSE integration for real-time messages
+  const { messages: streamMessages, connectionStatus } = useMessageStream({
+    chatId: currentChat?.id,
+    enabled: isAuthenticated && !!currentChat,
+  });
+
+  // Update messages when stream receives new data
+  useEffect(() => {
+    if (currentChat && streamMessages.length > 0) {
+      setMessages((prev) => ({
+        ...prev,
+        [currentChat.id]: streamMessages,
+      }));
+    }
+  }, [streamMessages, currentChat]);
+
+  // Only mark as read when user explicitly clicks on a vehicle tab (handled in onClick)
+
   React.useEffect(() => {
     if (selectedVehicle && isMultipleChats) {
       setSelectedVehicles((prev) => {
@@ -51,26 +183,18 @@ const Chats = ({
             return prev;
           }
           const newVehicles = [...prev, selectedVehicle];
-          setActiveTab(selectedVehicle); // Set new vehicle as active
           return newVehicles;
         }
         return prev;
       });
     } else if (selectedVehicle && !isMultipleChats) {
       setSelectedVehicles([selectedVehicle]);
-      setActiveTab(selectedVehicle); // Set as active tab
     }
   }, [selectedVehicle, isMultipleChats]);
 
   const removeVehicleTab = (vehicleToRemove: string) => {
     setSelectedVehicles((prev) => {
-      const newVehicles = prev.filter((v) => v !== vehicleToRemove);
-      if (activeTab === vehicleToRemove && newVehicles.length > 0) {
-        setActiveTab(newVehicles[0]);
-      } else if (newVehicles.length === 0) {
-        setActiveTab("");
-      }
-      return newVehicles;
+      return prev.filter((v) => v !== vehicleToRemove);
     });
   };
 
@@ -90,82 +214,255 @@ const Chats = ({
     }
   }, [displayVehiclesString, onSelectedVehiclesChange, displayVehicles]);
 
-  // Mock data for demonstration - different chats for different vehicles
-  const getChatMessages = (vehicleId: string) => {
-    const chatData: Record<string, any[]> = {
-      HR38V5043: [
-        {
-          id: 1,
-          sender: vehicleId,
-          message: "Hi, I'm unable to log in to my account.",
-          time: "30 min",
-          isUser: true,
-        },
-        {
-          id: 2,
-          sender: "Mishra",
-          message: "Sure, I can help. Are you getting any error message?",
-          time: "29 min",
-          isUser: false,
-        },
-      ],
-      DL42T8901: [
-        {
-          id: 1,
-          sender: vehicleId,
-          message: "My GPS is not working properly.",
-          time: "25 min",
-          isUser: true,
-        },
-        {
-          id: 2,
-          sender: "Mishra",
-          message:
-            "Let me check your GPS settings. Please restart your device.",
-          time: "24 min",
-          isUser: false,
-        },
-      ],
-      MH12K7456: [
-        {
-          id: 1,
-          sender: vehicleId,
-          message: "Engine temperature is running high.",
-          time: "15 min",
-          isUser: true,
-        },
-        {
-          id: 2,
-          sender: "Mishra",
-          message:
-            "Please stop the vehicle immediately and check coolant levels.",
-          time: "14 min",
-          isUser: false,
-        },
-      ],
-    };
+  // Fetch chats from database
+  const fetchChats = useCallback(async () => {
+    if (!selectedUser || !isAuthenticated) return;
 
-    return (
-      chatData[vehicleId] || [
-        {
-          id: 1,
-          sender: vehicleId,
-          message: "Hello, I need assistance.",
-          time: "10 min",
-          isUser: true,
-        },
-        {
-          id: 2,
-          sender: "Mishra",
-          message: "Hi! How can I help you today?",
-          time: "9 min",
-          isUser: false,
-        },
-      ]
-    );
+    setLoading(true);
+    try {
+      const response = await fetch("/api/chats");
+      if (response.ok) {
+        const data = await response.json();
+        let userChats = data.chats.filter(
+          (chat: Chat) => chat?.user?.gtracUserId === selectedUser
+        );
+
+        // If a specific vehicle is selected, filter chats for that vehicle
+        if (selectedVehicle && !isMultipleChats) {
+          userChats = userChats.filter(
+            (chat: Chat) => chat?.vehicle?.gtracVehicleId === selectedVehicle
+          );
+        }
+
+        setChats(userChats);
+
+        // Auto-select the chat for the selected vehicle or first available chat
+        if (userChats.length > 0) {
+          let targetChat = userChats[0];
+
+          // If a specific vehicle is selected, find its chat
+          if (selectedVehicle && !isMultipleChats) {
+            const vehicleChat = userChats.find(
+              (chat: Chat) => chat?.vehicle?.gtracVehicleId === selectedVehicle
+            );
+            if (vehicleChat) {
+              targetChat = vehicleChat;
+            }
+          }
+
+          setCurrentChat(targetChat);
+          // SSE will automatically load messages for the selected chat
+        } else {
+          setCurrentChat(null);
+          setMessages({});
+        }
+      } else if (response.status === 401) {
+        // Redirect to login if not authenticated
+        window.location.href = "/";
+      }
+    } catch (error) {
+      toast.error("Failed to load chats");
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedUser, selectedVehicle, isMultipleChats, isAuthenticated]);
+
+  // Messages are now handled by SSE stream automatically
+
+  // Get or create chat for selected vehicle
+  const getOrCreateChat = useCallback(
+    async (vehicleId: string) => {
+      if (!selectedUser) return null;
+
+      try {
+        const response = await fetch("/api/chats", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            gtracUserId: selectedUser,
+            gtracVehicleId: vehicleId,
+            vehicleName: vehicleId,
+            username: selectedUser,
+          }),
+        });
+
+        if (response.ok) {
+          const data = await response.json();
+          // Update local chats state instead of refetching
+          setChats((prev) => {
+            const existingChat = prev.find((c) => c.id === data.chat.id);
+            if (existingChat) {
+              return prev; // Chat already exists
+            }
+            return [...prev, data.chat];
+          });
+          return data.chat;
+        }
+      } catch (error) {
+        console.error("Failed to create chat:", error);
+        toast.error("Failed to create chat");
+      }
+      return null;
+    },
+    [selectedUser, fetchChats]
+  );
+
+  // Send message function
+  const handleSendMessage = useCallback(
+    async (vehicleId: string) => {
+      const messageText = messageInputs[vehicleId]?.trim();
+      if (!messageText || !selectedUser || !isAuthenticated) return;
+
+      // Find or create shared chat for this user (not vehicle-specific)
+      let chat = chats.find((c) => c.user.gtracUserId === selectedUser);
+      if (!chat) {
+        chat = await getOrCreateChat(vehicleId); // Still pass vehicleId for initial setup
+        if (!chat) return;
+      }
+
+      setSendingMessage((prev) => ({ ...prev, [chat.id]: true }));
+
+      try {
+        const response = await fetch("/api/chats/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chatId: chat.id,
+            content: messageText,
+            messageType: "text",
+          }),
+        });
+
+        if (response.ok) {
+          const data = await response.json();
+
+          // Clear input
+          setMessageInputs((prev) => ({ ...prev, [vehicleId]: "" }));
+
+          // Add message to local state immediately for instant feedback
+          setMessages((prev) => {
+            const existingMessages = prev[chat.id] || [];
+            const messageExists = existingMessages.some(
+              (m: any) => m.id === data.message.id
+            );
+            if (messageExists) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [chat.id]: [...existingMessages, data.message],
+            };
+          });
+
+          // Update chat's last message time
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chat.id
+                ? { ...c, lastMessageAt: data.message.createdAt }
+                : c
+            )
+          );
+        } else {
+          toast.error("Failed to send message");
+        }
+      } catch (error) {
+        console.error("Failed to send message:", error);
+        toast.error("Failed to send message");
+      } finally {
+        setSendingMessage((prev) => ({ ...prev, [chat.id]: false }));
+
+        // Auto-scroll after sending message
+        setTimeout(() => {
+          scrollToBottom(vehicleId);
+        }, 100);
+      }
+    },
+    [
+      messageInputs,
+      selectedUser,
+      chats,
+      getOrCreateChat,
+      isAuthenticated,
+      scrollToBottom,
+    ]
+  );
+
+  // Handle Enter key press
+  const handleKeyPress = useCallback(
+    (e: React.KeyboardEvent, vehicleId: string) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        handleSendMessage(vehicleId);
+      }
+    },
+    [handleSendMessage]
+  );
+
+  // Get messages for active tab (using state currentChat instead of activeTab lookup)
+  const currentMessages = currentChat ? messages[currentChat.id] || [] : [];
+
+  // Fetch chats when user or vehicle changes
+  useEffect(() => {
+    if (selectedUser && isAuthenticated) {
+      fetchChats();
+    } else {
+      setChats([]);
+      setCurrentChat(null);
+      setMessages({});
+    }
+  }, [selectedUser, selectedVehicle, isAuthenticated, fetchChats]);
+
+  // SSE automatically handles real-time message streaming for currentChat
+
+  // SSE handles real-time messaging automatically based on currentChat selection
+
+  // Group messages by date helper
+  const getDateLabel = (createdAt: string) => {
+    const messageDate = new Date(createdAt);
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+
+    const messageDateString = messageDate.toDateString();
+    const todayString = today.toDateString();
+    const yesterdayString = yesterday.toDateString();
+
+    if (messageDateString === todayString) {
+      return "Today";
+    } else if (messageDateString === yesterdayString) {
+      return "Yesterday";
+    } else {
+      return messageDate.toLocaleDateString();
+    }
   };
 
-  const messages = activeTab ? getChatMessages(activeTab) : [];
+  const groupMessagesByDate = (messages: Message[]) => {
+    const grouped: { [date: string]: Message[] } = {};
+
+    messages.forEach((msg) => {
+      const dateLabel = getDateLabel(msg.createdAt);
+      if (!grouped[dateLabel]) {
+        grouped[dateLabel] = [];
+      }
+      grouped[dateLabel].push(msg);
+    });
+
+    return grouped;
+  };
+
+  const getChatMessages = (vehicleId: string) => {
+    const chat = chats.find((c) => c.vehicle.gtracVehicleId === vehicleId);
+    if (!chat) return [];
+
+    const chatMessages = messages[chat.id] || [];
+    return chatMessages.map((msg) => ({
+      id: msg.id,
+      sender: msg.senderType === "admin" ? "Admin" : chat.user.username,
+      message: msg.content,
+      isUser: msg.senderType === "user",
+      createdAt: msg.createdAt,
+    }));
+  };
 
   return (
     <div className="flex-1 bg-white flex flex-col">
@@ -295,7 +592,16 @@ const Chats = ({
                               {vehiclesToRender[0]}
                             </h3>
                           </div>
-                          <div className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0">
+                          <div
+                            className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0"
+                            ref={(el) => {
+                              if (el && vehiclesToRender[0]) {
+                                messageContainerRefs.current[
+                                  vehiclesToRender[0]
+                                ] = el;
+                              }
+                            }}
+                          >
                             {getChatMessages(vehiclesToRender[0]).map((msg) => (
                               <div
                                 key={msg.id}
@@ -326,7 +632,6 @@ const Chats = ({
                                       <span className="font-semibold">
                                         {msg.sender}
                                       </span>
-                                      <span className="ml-2">{msg.time}</span>
                                     </div>
                                     {!msg.isUser && (
                                       <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -353,9 +658,26 @@ const Chats = ({
                                 <input
                                   type="text"
                                   placeholder={`Message ${vehiclesToRender[0]}...`}
+                                  value={
+                                    messageInputs[vehiclesToRender[0]] || ""
+                                  }
+                                  onChange={(e) =>
+                                    setMessageInputs((prev) => ({
+                                      ...prev,
+                                      [vehiclesToRender[0]]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyPress={(e) =>
+                                    handleKeyPress(e, vehiclesToRender[0])
+                                  }
                                   className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                                 />
-                                <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                                <button
+                                  onClick={() =>
+                                    handleSendMessage(vehiclesToRender[0])
+                                  }
+                                  className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                                >
                                   <svg
                                     width="16"
                                     height="16"
@@ -491,7 +813,6 @@ const Chats = ({
                                       <span className="font-semibold">
                                         {msg.sender}
                                       </span>
-                                      <span className="ml-2">{msg.time}</span>
                                     </div>
                                     {!msg.isUser && (
                                       <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -518,9 +839,26 @@ const Chats = ({
                                 <input
                                   type="text"
                                   placeholder={`Message ${vehiclesToRender[2]}...`}
+                                  value={
+                                    messageInputs[vehiclesToRender[2]] || ""
+                                  }
+                                  onChange={(e) =>
+                                    setMessageInputs((prev) => ({
+                                      ...prev,
+                                      [vehiclesToRender[2]]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyPress={(e) =>
+                                    handleKeyPress(e, vehiclesToRender[2])
+                                  }
                                   className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                                 />
-                                <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                                <button
+                                  onClick={() =>
+                                    handleSendMessage(vehiclesToRender[2])
+                                  }
+                                  className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                                >
                                   <svg
                                     width="16"
                                     height="16"
@@ -663,7 +1001,6 @@ const Chats = ({
                                       <span className="font-semibold">
                                         {msg.sender}
                                       </span>
-                                      <span className="ml-2">{msg.time}</span>
                                     </div>
                                     {!msg.isUser && (
                                       <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -690,9 +1027,26 @@ const Chats = ({
                                 <input
                                   type="text"
                                   placeholder={`Message ${vehiclesToRender[1]}...`}
+                                  value={
+                                    messageInputs[vehiclesToRender[1]] || ""
+                                  }
+                                  onChange={(e) =>
+                                    setMessageInputs((prev) => ({
+                                      ...prev,
+                                      [vehiclesToRender[1]]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyPress={(e) =>
+                                    handleKeyPress(e, vehiclesToRender[1])
+                                  }
                                   className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                                 />
-                                <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                                <button
+                                  onClick={() =>
+                                    handleSendMessage(vehiclesToRender[1])
+                                  }
+                                  className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                                >
                                   <svg
                                     width="16"
                                     height="16"
@@ -797,7 +1151,16 @@ const Chats = ({
                               {vehiclesToRender[3]}
                             </h3>
                           </div>
-                          <div className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0">
+                          <div
+                            className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0"
+                            ref={(el) => {
+                              if (el && vehiclesToRender[3]) {
+                                messageContainerRefs.current[
+                                  vehiclesToRender[3]
+                                ] = el;
+                              }
+                            }}
+                          >
                             {getChatMessages(vehiclesToRender[3]).map((msg) => (
                               <div
                                 key={msg.id}
@@ -828,7 +1191,6 @@ const Chats = ({
                                       <span className="font-semibold">
                                         {msg.sender}
                                       </span>
-                                      <span className="ml-2">{msg.time}</span>
                                     </div>
                                     {!msg.isUser && (
                                       <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -855,9 +1217,26 @@ const Chats = ({
                                 <input
                                   type="text"
                                   placeholder={`Message ${vehiclesToRender[3]}...`}
+                                  value={
+                                    messageInputs[vehiclesToRender[3]] || ""
+                                  }
+                                  onChange={(e) =>
+                                    setMessageInputs((prev) => ({
+                                      ...prev,
+                                      [vehiclesToRender[3]]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyPress={(e) =>
+                                    handleKeyPress(e, vehiclesToRender[3])
+                                  }
                                   className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                                 />
-                                <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                                <button
+                                  onClick={() =>
+                                    handleSendMessage(vehiclesToRender[3])
+                                  }
+                                  className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                                >
                                   <svg
                                     width="16"
                                     height="16"
@@ -984,15 +1363,47 @@ const Chats = ({
                         className="flex flex-col h-full"
                         style={{ width: `${leftWidthThreeTab}%` }}
                       >
-                        {/* Left vehicle header */}
+                        {/* Shared chat header */}
                         <div className="border-b border-gray-200 p-4">
                           <h3 className="font-semibold text-[#478C83]">
-                            {vehiclesToRender[0]}
+                            {selectedUser
+                              ? `${selectedUser} - Shared Chat`
+                              : "Shared Chat"}
                           </h3>
+                          <div className="flex items-center justify-between">
+                            <p className="text-xs text-gray-500">
+                              All vehicles share this conversation
+                            </p>
+                            <div className="flex items-center space-x-2">
+                              <div
+                                className={`w-2 h-2 rounded-full ${
+                                  connectionStatus === "connected"
+                                    ? "bg-green-500"
+                                    : connectionStatus === "connecting"
+                                    ? "bg-yellow-500"
+                                    : connectionStatus === "error"
+                                    ? "bg-red-500"
+                                    : "bg-gray-400"
+                                }`}
+                              />
+                              <span className="text-xs text-gray-500 capitalize">
+                                {connectionStatus}
+                              </span>
+                            </div>
+                          </div>
                         </div>
 
                         {/* Chat messages for left vehicle */}
-                        <div className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0">
+                        <div
+                          className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0"
+                          ref={(el) => {
+                            if (el && vehiclesToRender[0]) {
+                              messageContainerRefs.current[
+                                vehiclesToRender[0]
+                              ] = el;
+                            }
+                          }}
+                        >
                           {getChatMessages(vehiclesToRender[0]).map((msg) => (
                             <div
                               key={msg.id}
@@ -1023,7 +1434,6 @@ const Chats = ({
                                     <span className="font-semibold">
                                       {msg.sender}
                                     </span>
-                                    <span className="ml-2">{msg.time}</span>
                                   </div>
                                   {!msg.isUser && (
                                     <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -1052,9 +1462,24 @@ const Chats = ({
                               <input
                                 type="text"
                                 placeholder={`Message ${vehiclesToRender[0]}...`}
+                                value={messageInputs[vehiclesToRender[0]] || ""}
+                                onChange={(e) =>
+                                  setMessageInputs((prev) => ({
+                                    ...prev,
+                                    [vehiclesToRender[0]]: e.target.value,
+                                  }))
+                                }
+                                onKeyPress={(e) =>
+                                  handleKeyPress(e, vehiclesToRender[0])
+                                }
                                 className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                               />
-                              <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                              <button
+                                onClick={() =>
+                                  handleSendMessage(vehiclesToRender[0])
+                                }
+                                className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                              >
                                 <svg
                                   width="16"
                                   height="16"
@@ -1247,7 +1672,6 @@ const Chats = ({
                                       <span className="font-semibold">
                                         {msg.sender}
                                       </span>
-                                      <span className="ml-2">{msg.time}</span>
                                     </div>
                                     {!msg.isUser && (
                                       <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -1276,9 +1700,26 @@ const Chats = ({
                                 <input
                                   type="text"
                                   placeholder={`Message ${vehiclesToRender[1]}...`}
+                                  value={
+                                    messageInputs[vehiclesToRender[1]] || ""
+                                  }
+                                  onChange={(e) =>
+                                    setMessageInputs((prev) => ({
+                                      ...prev,
+                                      [vehiclesToRender[1]]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyPress={(e) =>
+                                    handleKeyPress(e, vehiclesToRender[1])
+                                  }
                                   className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                                 />
-                                <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                                <button
+                                  onClick={() =>
+                                    handleSendMessage(vehiclesToRender[1])
+                                  }
+                                  className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                                >
                                   <svg
                                     width="16"
                                     height="16"
@@ -1469,7 +1910,6 @@ const Chats = ({
                                       <span className="font-semibold">
                                         {msg.sender}
                                       </span>
-                                      <span className="ml-2">{msg.time}</span>
                                     </div>
                                     {!msg.isUser && (
                                       <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -1498,9 +1938,26 @@ const Chats = ({
                                 <input
                                   type="text"
                                   placeholder={`Message ${vehiclesToRender[2]}...`}
+                                  value={
+                                    messageInputs[vehiclesToRender[2]] || ""
+                                  }
+                                  onChange={(e) =>
+                                    setMessageInputs((prev) => ({
+                                      ...prev,
+                                      [vehiclesToRender[2]]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyPress={(e) =>
+                                    handleKeyPress(e, vehiclesToRender[2])
+                                  }
                                   className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                                 />
-                                <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                                <button
+                                  onClick={() =>
+                                    handleSendMessage(vehiclesToRender[2])
+                                  }
+                                  className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                                >
                                   <svg
                                     width="16"
                                     height="16"
@@ -1614,7 +2071,14 @@ const Chats = ({
                         </div>
 
                         {/* Chat messages for this vehicle */}
-                        <div className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0">
+                        <div
+                          className="flex-1 overflow-y-auto p-4 space-y-4 min-h-0"
+                          ref={(el) => {
+                            if (el && vehicle) {
+                              messageContainerRefs.current[vehicle] = el;
+                            }
+                          }}
+                        >
                           {getChatMessages(vehicle).map((msg) => (
                             <div
                               key={msg.id}
@@ -1645,7 +2109,6 @@ const Chats = ({
                                     <span className="font-semibold">
                                       {msg.sender}
                                     </span>
-                                    <span className="ml-2">{msg.time}</span>
                                   </div>
                                   {!msg.isUser && (
                                     <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
@@ -1674,9 +2137,20 @@ const Chats = ({
                               <input
                                 type="text"
                                 placeholder={`Message ${vehicle}...`}
+                                value={messageInputs[vehicle] || ""}
+                                onChange={(e) =>
+                                  setMessageInputs((prev) => ({
+                                    ...prev,
+                                    [vehicle]: e.target.value,
+                                  }))
+                                }
+                                onKeyPress={(e) => handleKeyPress(e, vehicle)}
                                 className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
                               />
-                              <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
+                              <button
+                                onClick={() => handleSendMessage(vehicle)}
+                                className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors"
+                              >
                                 <svg
                                   width="16"
                                   height="16"
@@ -1825,13 +2299,56 @@ const Chats = ({
                       <div
                         key={index}
                         className={`px-4 py-2 mr-2 rounded-sm text-sm font-medium cursor-pointer flex items-center space-x-2 transition-colors ${
-                          activeTab === vehicle
+                          currentChat?.vehicle?.gtracVehicleId === vehicle
                             ? "bg-green-100 text-[#478C83]"
                             : "bg-gray-50 text-gray-800 hover:bg-gray-200"
                         }`}
-                        onClick={() => setActiveTab(vehicle)}
+                        onClick={() => {
+                          // Find the chat for this vehicle and set as current
+                          const vehicleChat = chats.find(
+                            (c) => c.vehicle?.gtracVehicleId === vehicle
+                          );
+                          if (vehicleChat) {
+                            setCurrentChat(vehicleChat);
+                            
+                            // Smooth scroll to bottom when vehicle is clicked
+                            setTimeout(() => {
+                              scrollToBottom(vehicle);
+                            }, 100);
+                            
+                            // Mark messages as read when user clicks on vehicle
+                            setTimeout(async () => {
+                              try {
+                                await fetch("/api/chats/mark-read", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ vehicleId: vehicle }),
+                                });
+                              } catch (error) {
+                                console.error("Error marking messages as read:", error);
+                              }
+                            }, 200);
+                          }
+                        }}
                       >
-                        <span>{vehicle}</span>
+                        <div className="flex flex-col">
+                          <span className="font-semibold">
+                            {chats.find(
+                              (c) => c.vehicle?.gtracVehicleId === vehicle
+                            )?.vehicle?.name || vehicle}
+                          </span>
+                          {chats.find(
+                            (c) => c.vehicle?.gtracVehicleId === vehicle
+                          )?.vehicle?.plateNumber && (
+                            <span className="text-xs opacity-75">
+                              {
+                                chats.find(
+                                  (c) => c.vehicle?.gtracVehicleId === vehicle
+                                )?.vehicle?.plateNumber
+                              }
+                            </span>
+                          )}
+                        </div>
                         {isMultipleChats && displayVehicles.length > 1 && (
                           <button
                             onClick={(e) => {
@@ -1885,55 +2402,128 @@ const Chats = ({
               </div>
 
               {/* Chat Messages */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex ${
-                      msg.isUser ? "justify-start" : "justify-end"
-                    }`}
-                  >
-                    <div
-                      className={`max-w-xs lg:max-w-md ${
-                        msg.isUser ? "order-1" : "order-2"
-                      }`}
-                    >
-                      <div
-                        className={`flex items-center space-x-2 mb-1 ${
-                          msg.isUser ? "" : "justify-end"
-                        }`}
-                      >
-                        {msg.isUser && (
-                          <div className="w-8 h-8 bg-teal-500 rounded-full flex items-center justify-center text-white text-sm font-bold">
-                            SA
-                          </div>
-                        )}
-                        <div
-                          className={`text-xs text-gray-500 ${
-                            msg.isUser ? "" : "order-1"
-                          }`}
-                        >
-                          <span className="font-semibold">{msg.sender}</span>
-                          <span className="ml-2">{msg.time}</span>
-                        </div>
-                        {!msg.isUser && (
-                          <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
-                            PM
-                          </div>
-                        )}
-                      </div>
-                      <div
-                        className={`px-4 py-3 rounded-2xl ${
-                          msg.isUser
-                            ? "bg-gray-100 text-gray-800"
-                            : "bg-teal-100 text-gray-800"
-                        }`}
-                      >
-                        <p className="text-sm">{msg.message}</p>
-                      </div>
+              <div
+                className="flex-1 overflow-y-auto p-4 space-y-4"
+                ref={(el) => {
+                  if (el && currentChat?.vehicle?.gtracVehicleId) {
+                    messageContainerRefs.current[
+                      currentChat.vehicle.gtracVehicleId
+                    ] = el;
+                  }
+                }}
+              >
+                {loading ? (
+                  <div className="flex items-center justify-center h-32">
+                    <div className="text-gray-500">Loading messages...</div>
+                  </div>
+                ) : currentMessages.length === 0 ? (
+                  <div className="flex items-center justify-center h-32">
+                    <div className="text-gray-400">
+                      No messages yet. Start the conversation!
                     </div>
                   </div>
-                ))}
+                ) : (
+                  (() => {
+                    const groupedMessages =
+                      groupMessagesByDate(currentMessages);
+                    return Object.entries(groupedMessages).map(
+                      ([date, msgs]) => (
+                        <div key={date} className="space-y-4">
+                          {/* Date Header */}
+                          <div className="flex justify-center">
+                            <div className="bg-gray-100 px-3 py-1 rounded-full">
+                              <span className="text-xs text-gray-600 font-medium">
+                                {date}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Messages for this date */}
+                          {msgs.map((msg, index) => (
+                            <div
+                              key={`${msg.id}-${msg.createdAt}-${index}`}
+                              className={`flex ${
+                                msg.senderType === "user"
+                                  ? "justify-start"
+                                  : "justify-end"
+                              }`}
+                            >
+                              <div
+                                className={`max-w-xs lg:max-w-md ${
+                                  msg.senderType === "user"
+                                    ? "order-1"
+                                    : "order-2"
+                                }`}
+                              >
+                                <div
+                                  className={`flex items-center space-x-2 mb-1 ${
+                                    msg.senderType === "user"
+                                      ? ""
+                                      : "justify-end"
+                                  }`}
+                                >
+                                  {msg.senderType === "user" && (
+                                    <div className="w-8 h-8 bg-teal-500 rounded-full flex items-center justify-center text-white text-sm font-bold">
+                                      {currentChat?.user.username
+                                        .substring(0, 2)
+                                        .toUpperCase() || "U"}
+                                    </div>
+                                  )}
+                                  <div
+                                    className={`text-xs text-gray-500 ${
+                                      msg.senderType === "user" ? "" : "order-1"
+                                    }`}
+                                  >
+                                    <span className="font-semibold">
+                                      {msg.senderType === "user"
+                                        ? currentChat?.user.username || "User"
+                                        : "Admin"}
+                                    </span>
+                                  </div>
+                                  {msg.senderType === "admin" && (
+                                    <div className="w-8 h-8 mr-2 bg-linear-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-white text-sm">
+                                      A
+                                    </div>
+                                  )}
+                                </div>
+                                <div
+                                  className={`px-4 py-3 rounded-2xl ${
+                                    msg.senderType === "user"
+                                      ? "bg-gray-100 text-gray-800"
+                                      : "bg-teal-100 text-gray-800"
+                                  }`}
+                                >
+                                  <p className="text-sm">{msg.content}</p>
+                                  {msg.fileUrl && (
+                                    <div className="mt-2">
+                                      {msg.messageType === "image" ? (
+                                        <img
+                                          src={msg.fileUrl}
+                                          alt={msg.fileName}
+                                          className="max-w-full h-auto rounded"
+                                        />
+                                      ) : (
+                                        <a
+                                          href={msg.fileUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-blue-500 underline"
+                                        >
+                                          {msg.fileName}
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    );
+                  })()
+                )}
+                <div ref={messagesEndRef} />
               </div>
 
               {/* Message Input */}
@@ -1943,20 +2533,59 @@ const Chats = ({
                     <input
                       type="text"
                       placeholder="Type a message here..."
-                      className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600"
+                      value={
+                        messageInputs[
+                          currentChat?.vehicle?.gtracVehicleId || ""
+                        ] || ""
+                      }
+                      onChange={(e) =>
+                        setMessageInputs((prev) => ({
+                          ...prev,
+                          [currentChat?.vehicle?.gtracVehicleId || ""]:
+                            e.target.value,
+                        }))
+                      }
+                      onKeyPress={(e) =>
+                        handleKeyPress(
+                          e,
+                          currentChat?.vehicle?.gtracVehicleId || ""
+                        )
+                      }
+                      disabled={
+                        !currentChat || sendingMessage[currentChat?.id || 0]
+                      }
+                      className="w-full px-4 py-3 pr-12 border-2 border-dashed border-gray-300 rounded-lg focus:outline-none focus:border-teal-500 text-gray-600 disabled:opacity-50"
                     />
-                    <button className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors">
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                      >
-                        <line x1="22" y1="2" x2="11" y2="13"></line>
-                        <polygon points="22,2 15,22 11,13 2,9"></polygon>
-                      </svg>
+                    <button
+                      onClick={() =>
+                        handleSendMessage(
+                          currentChat?.vehicle?.gtracVehicleId || ""
+                        )
+                      }
+                      disabled={
+                        !currentChat ||
+                        !messageInputs[
+                          currentChat?.vehicle?.gtracVehicleId || ""
+                        ]?.trim() ||
+                        sendingMessage[currentChat?.id || 0]
+                      }
+                      className="absolute right-3 top-1/2 transform -translate-y-1/2 w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center text-white hover:bg-teal-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {sendingMessage[currentChat?.id || 0] ? (
+                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      ) : (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                        >
+                          <line x1="22" y1="2" x2="11" y2="13"></line>
+                          <polygon points="22,2 15,22 11,13 2,9"></polygon>
+                        </svg>
+                      )}
                     </button>
                   </div>
                 </div>

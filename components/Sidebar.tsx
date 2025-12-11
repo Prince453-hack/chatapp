@@ -9,24 +9,14 @@ import { cn } from "@/lib/utils";
 import { UsersLogo } from "@/public/svgs/navbar";
 import Image from "next/image";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 
-const users = [
-  {
-    name: "John Smith",
-  },
-  {
-    name: "Okara",
-  },
-  {
-    name: "Gateway",
-  },
-  {
-    name: "Ecogps",
-  },
-  {
-    name: "Caravan",
-  },
-];
+interface User {
+  id: number;
+  gtracUserId: string;
+  username: string;
+  email?: string;
+}
 
 interface SidebarProps {
   onUserSelect: (user: string) => void;
@@ -35,20 +25,58 @@ interface SidebarProps {
 
 const Sidebar = ({ onUserSelect, forceCollapsed = false }: SidebarProps) => {
   const [isCollapsed, setIsCollapsed] = useState(false);
-  const [selectedUser, setSelectedUser] = useState<string>(
-    users[0]?.name || ""
-  );
+  const [selectedUser, setSelectedUser] = useState<string>("");
+  const [users, setUsers] = useState<User[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  // Notify parent of initial selection
+  // Fetch users from database
   useEffect(() => {
-    if (users[0]?.name) {
-      onUserSelect(users[0].name);
-    }
-  }, []);
+    const fetchUsers = async () => {
+      try {
+        const response = await fetch("/api/chats");
+        if (response.ok) {
+          const data = await response.json();
+          // Extract unique users from chats
+          const uniqueUsers = data.chats.reduce((acc: User[], chat: any) => {
+            const existingUser = acc.find(
+              (u) => u.gtracUserId === chat?.user?.gtracUserId
+            );
+            if (!existingUser && chat.user) {
+              acc.push({
+                id: chat.user.id,
+                gtracUserId: chat.user.gtracUserId,
+                username: chat.user.username,
+                email: chat.user.email,
+              });
+            }
+            return acc;
+          }, []);
 
-  const handleUserSelect = (userName: string) => {
-    setSelectedUser(userName);
-    onUserSelect(userName);
+          setUsers(uniqueUsers);
+
+          // Auto-select first user
+          if (uniqueUsers.length > 0 && !selectedUser) {
+            const firstUser = uniqueUsers[0].gtracUserId;
+            setSelectedUser(firstUser);
+            onUserSelect(firstUser);
+          }
+        } else {
+          toast.error("Failed to load users");
+        }
+      } catch (error) {
+        console.error("Failed to fetch users:", error);
+        toast.error("Failed to load users");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchUsers();
+  }, [onUserSelect, selectedUser]);
+
+  const handleUserSelect = (userGtracId: string) => {
+    setSelectedUser(userGtracId);
+    onUserSelect(userGtracId);
   };
 
   return (
@@ -59,23 +87,49 @@ const Sidebar = ({ onUserSelect, forceCollapsed = false }: SidebarProps) => {
       )}
     >
       <div className="mt-6">
-        {users.map(({ name }, index) => (
-          <div
-            key={index}
-            className={cn(
-              "my-3 flex items-center p-2 cursor-pointer hover:bg-[#468E821A] transition-colors rounded-md py-3",
-              selectedUser === name
-                ? "bg-[#468E821A] border-r-2 border-[#478C83]"
-                : "",
-              isCollapsed ? "justify-center" : ""
-            )}
-            onClick={() => handleUserSelect(name)}
-          >
-            {isCollapsed || forceCollapsed ? (
-              // Collapsed view - icon only with tooltip
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div className="flex items-center justify-center cursor-pointer">
+        {loading ? (
+          <div className="flex items-center justify-center py-8">
+            <div className="text-gray-500 text-sm">Loading users...</div>
+          </div>
+        ) : users.length === 0 ? (
+          <div className="flex items-center justify-center py-8">
+            <div className="text-gray-400 text-sm">No users found</div>
+          </div>
+        ) : (
+          users.map((user, index) => (
+            <div
+              key={user.id}
+              className={cn(
+                "my-3 flex items-center p-2 cursor-pointer hover:bg-[#468E821A] transition-colors rounded-md py-3",
+                selectedUser === user.gtracUserId
+                  ? "bg-[#468E821A] border-r-2 border-[#478C83]"
+                  : "",
+                isCollapsed ? "justify-center" : ""
+              )}
+              onClick={() => handleUserSelect(user.gtracUserId)}
+            >
+              {isCollapsed || forceCollapsed ? (
+                // Collapsed view - icon only with tooltip
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <div className="flex items-center justify-center cursor-pointer">
+                      <Image
+                        src={UsersLogo}
+                        alt="Users"
+                        width={15}
+                        height={15}
+                        draggable={false}
+                      />
+                    </div>
+                  </TooltipTrigger>
+                  <TooltipContent side="right">
+                    <p>{user.username}</p>
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                // Expanded view - full content
+                <>
+                  <div className="flex flex-1 items-center space-x-2">
                     <Image
                       src={UsersLogo}
                       alt="Users"
@@ -83,44 +137,30 @@ const Sidebar = ({ onUserSelect, forceCollapsed = false }: SidebarProps) => {
                       height={15}
                       draggable={false}
                     />
+                    <p
+                      className={cn(
+                        "font-semibold",
+                        selectedUser === user.gtracUserId
+                          ? "text-[#468E82]"
+                          : "text-gray-800"
+                      )}
+                    >
+                      {user.username}
+                    </p>
                   </div>
-                </TooltipTrigger>
-                <TooltipContent side="right">
-                  <p>{name}</p>
-                </TooltipContent>
-              </Tooltip>
-            ) : (
-              // Expanded view - full content
-              <>
-                <div className="flex flex-1 items-center space-x-2">
-                  <Image
-                    src={UsersLogo}
-                    alt="Users"
-                    width={15}
-                    height={15}
-                    draggable={false}
-                  />
-                  <p
-                    className={cn(
-                      "font-semibold",
-                      selectedUser === name ? "text-[#468E82]" : "text-gray-800"
-                    )}
-                  >
-                    {name}
-                  </p>
-                </div>
 
-                <div className="">
-                  {selectedUser === name ? (
-                    <div className="size-2.5 bg-linear-to-r from-[#468E82] to-[#79E489] rounded-full" />
-                  ) : index === 0 || index === 1 ? (
-                    <div className="size-2.5 bg-gray-400 rounded-full" />
-                  ) : null}
-                </div>
-              </>
-            )}
-          </div>
-        ))}
+                  <div className="">
+                    {selectedUser === user.gtracUserId ? (
+                      <div className="size-2.5 bg-linear-to-r from-[#468E82] to-[#79E489] rounded-full" />
+                    ) : index === 0 || index === 1 ? (
+                      <div className="size-2.5 bg-gray-400 rounded-full" />
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </div>
+          ))
+        )}
       </div>
 
       {/* Collapse Arrow */}
